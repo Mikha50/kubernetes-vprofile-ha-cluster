@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vproapp
+  namespace: vprofile
+  labels:
+    app: vproapp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vproapp
+  template:
+    metadata:
+      labels:
+        app: vproapp
+    spec:
+      initContainers:
+        - name: init-mydb
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z vprodb 3306; do echo "waiting for vprodb..."; sleep 3; done;']
+        - name: init-memcache
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z vprocache01 11211; do echo "waiting for vprocache01..."; sleep 3; done;']
+        - name: init-rabbitmq
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z vpromq01 5672; do echo "waiting for vpromq01..."; sleep 3; done;']
+      containers:
+        - name: vproapp
+          image: 3booda24/vprofileapp
+          ports:
+            - name: vproapp-port
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: 8080
+            initialDelaySeconds: 25
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /login
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 4
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vproapp-service
+  namespace: vprofile
+  labels:
+    app: vproapp
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: vproapp-port
+      protocol: TCP
+  selector:
+    app: vproapp
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: vproapp-hpa
+  namespace: vprofile
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: vproapp
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
